@@ -1,0 +1,7 @@
+[
+  {
+    "name": "fix/notification-loss",
+    "commit": "f8c03e95d05ba91028ccb5e66557b2ef1e658afa",
+    "pr": "https://github.com/agentclientprotocol/codex-acp/pull/928"
+  }
+]

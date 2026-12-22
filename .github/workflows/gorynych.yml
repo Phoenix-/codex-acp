@@ -1,0 +1,115 @@
+name: Gorynych stable
+on:
+  push:
+    branches: [gorynych]
+  workflow_dispatch:
+  schedule:
+    - cron: "37 */4 * * *"
+
+permissions:
+  contents: read
+concurrency: gorynych-stable
+
+jobs:
+  verify:
+    if: github.repository == 'Phoenix-/codex-acp' && github.ref == 'refs/heads/gorynych'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tree: ${{ steps.compose.outputs.tree }}
+      upstream: ${{ steps.compose.outputs.upstream }}
+      version: ${{ steps.compose.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24"
+      - run: node --test .github/compose.test.mjs
+      - id: compose
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=agentclientprotocol/codex-acp
+          tag=$(gh api repos/$repo/releases/latest --jq .tag_name)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch --no-tags https://github.com/$repo.git "refs/tags/$tag"
+          sha=$(git rev-parse 'FETCH_HEAD^{commit}')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node .github/compose.mjs "$tag" "$sha" "$RUNNER_TEMP/recipe"
+          source "$RUNNER_TEMP/recipe"
+          if gh release view "v$version" --json isDraft --jq '.isDraft' | grep -qx false; then
+            exit 0
+          fi
+          cat "$RUNNER_TEMP/recipe" >> "$GITHUB_OUTPUT"
+          git worktree add --detach "$RUNNER_TEMP/source" "$target"
+      - if: steps.compose.outputs.tree
+        working-directory: ${{ runner.temp }}/source
+        env:
+          VERSION: ${{ steps.compose.outputs.version }}
+        run: |
+          test "$(node -p 'require("./package.json").version')" = "${VERSION%%-*}"
+          npm ci --ignore-scripts
+          npm run typecheck
+          npm run build
+          npm test
+          npm version --no-git-tag-version --ignore-scripts "$VERSION"
+          npm run build
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          mv "agentclientprotocol-codex-acp-$VERSION.tgz" codex-acp.tgz
+          sha256sum codex-acp.tgz > SHA256SUMS
+      - if: steps.compose.outputs.tree
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: package
+          path: |
+            ${{ runner.temp }}/codex-acp.tgz
+            ${{ runner.temp }}/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    if: needs.verify.outputs.tree
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: package
+          path: ${{ runner.temp }}/release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ needs.verify.outputs.tree }}
+          SHA: ${{ needs.verify.outputs.upstream }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          [[ $SHA =~ ^[0-9a-f]{40}$ && $TREE =~ ^[0-9a-f]{40}$ ]]
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+-gorynych\.[1-9][0-9]*$ ]]
+          git fetch --no-tags https://github.com/agentclientprotocol/codex-acp.git "$SHA"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node .github/compose.mjs "v${VERSION%%-*}" "$SHA" "$RUNNER_TEMP/recipe"
+          source "$RUNNER_TEMP/recipe"
+          test "$tree" = "$TREE"
+          test "$version" = "$VERSION"
+          if git show-ref --verify --quiet "refs/tags/v$version"; then
+            test "$(git rev-parse "refs/tags/v$version^{commit}")" = "$target"
+          else
+            git push origin "$target:refs/tags/v$version"
+          fi
+          git show -s --format=%B "$target" > "$RUNNER_TEMP/notes"
+          gh release create "v$version" --verify-tag --prerelease \
+            --title "Codex ACP $version" --notes-file "$RUNNER_TEMP/notes" \
+            "$RUNNER_TEMP/release/codex-acp.tgz" "$RUNNER_TEMP/release/SHA256SUMS"
