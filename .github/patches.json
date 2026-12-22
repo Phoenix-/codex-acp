@@ -6,7 +6,7 @@
   },
   {
     "name": "fix/async-question-replay",
-    "commit": "33144f0c9a14dbdc4ec9e3ac499179d8bc702df7",
+    "commit": "5dffe05b9abd996af31b856f4fbf707874d6066b",
     "pr": "https://github.com/Phoenix-/gorynych/issues/224"
   },
   {
