@@ -8,5 +8,10 @@
     "name": "fix/async-question-replay",
     "commit": "33144f0c9a14dbdc4ec9e3ac499179d8bc702df7",
     "pr": "https://github.com/Phoenix-/gorynych/issues/224"
+  },
+  {
+    "name": "fix/steering-message-id",
+    "commit": "15b3036979fecb5563bfa9e07cbc47b12bba7a1d",
+    "pr": "https://github.com/Phoenix-/codex-acp/commit/15b3036979fecb5563bfa9e07cbc47b12bba7a1d"
   }
 ]
