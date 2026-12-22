@@ -47,7 +47,7 @@ distinguish support for a specific optional behavior, so clients check the adapt
 
 | Outcome | Meaning |
 | --- | --- |
-| `injected` | The prompt joined the running turn. |
+| `injected` | The prompt joined the running turn. See the optional correlation ID below. |
 | `startedNewTurn` | No turn was running, and the adapter started one with the steer content. The response arrives once the turn is running; the turn's output follows the usual session updates, and its completion, usage, and failure reporting belong to that turn, not to this response. |
 | `promptRequired` | Returned with `reason: "noRunningTurn"` when the client opted into `idleBehavior: "promptRequired"` and no turn can accept the input, including while the original prompt is waiting for plan approval. The input is not consumed and no turn is started. |
 | `failed` | The steer could not be applied due to an unexpected error. Errors the protocol defines are thrown as JSON-RPC errors instead. |
@@ -72,3 +72,14 @@ requests.
 ## Examples
 
 `examples/steering.ts` drives a multi-step turn and injects a steer part-way through it.
+
+## Optional Gorynych correlation ID
+
+A v2 client can offer `capabilities._meta["gorynych/steeringMessageId"]: true` at
+initialization. The adapter confirms support in the initialize result's top-level
+`_meta` under the same key. On this connection an `injected` response to
+`_session/steering` includes `_meta["gorynych/steeringMessageId"]` with the
+adapter-generated ID sent to Codex as `clientUserMessageId`. Live user chunks for
+that steer carry the same `messageId` and may precede or follow the response.
+Admission does not guarantee that the input lands before the turn ends.
+Other outcomes and unnegotiated connections keep their existing response shape.

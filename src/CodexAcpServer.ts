@@ -1083,6 +1083,10 @@ export class CodexAcpServer {
         };
     }
 
+    private get steeringMessageIds(): boolean {
+        return this.protocolVersion === 2 && this.clientCapabilities?._meta?.["gorynych/steeringMessageId"] === true;
+    }
+
     /**
      * The extension metadata of the initialize response. Only AIR gets the AIR extension, see
      * `docs/air-extensions.md`. v2 has its own terminal, diff and plan updates, so the AIR
@@ -1116,6 +1120,7 @@ export class CodexAcpServer {
                 ...this.sessionIndex.agentCapabilities(),
             ];
         return {
+            ...(this.steeringMessageIds ? {"gorynych/steeringMessageId": true} : {}),
             steering: {
                 supported: true,
             },
@@ -4029,6 +4034,9 @@ export class CodexAcpServer {
             const injected = await this.injectSteerIntoActiveTurn(params, turnId, sessionState, clientUserMessageId, insertion !== undefined);
             if (injected) {
                 logger.log("Steering session injected", {sessionId: params.sessionId, turnId});
+                if (this.steeringMessageIds && !insertion) {
+                    return {outcome: "injected", _meta: {"gorynych/steeringMessageId": clientUserMessageId}};
+                }
                 return {outcome: "injected"};
             }
         }
