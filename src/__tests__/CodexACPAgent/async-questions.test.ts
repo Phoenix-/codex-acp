@@ -108,6 +108,22 @@ describe.each([1, 2] as const)('async Codex questions over ACP v%i', (protocolVe
         })).toMatchFileSnapshot(`data/async-questions-v${protocolVersion}-answered.json`);
     });
 
+    it('does not reopen an answered question on a late duplicate completion', async () => {
+        const {client, steers} = await connect(async () => ({
+            action: "accept",
+            content: {question_0: "Staging"},
+        }));
+        await askDuringTurn(client);
+        await vi.waitFor(() => expect(steers).toHaveLength(1));
+        await finishTurn(client);
+
+        client.emit(itemCompleted(questionItem));
+        client.emit(itemCompleted({...questionItem, id: "another-question"}));
+        await vi.waitFor(() => expect(elicitationRequests(client).length).toBeGreaterThan(1));
+        await settle();
+        expect(elicitationRequests(client)).toHaveLength(2);
+    });
+
     it('identifies separate forms in the same turn by their questions', async () => {
         const {client} = await connect(async () => ({action: "accept", content: {}}));
         await askDuringTurn(client);

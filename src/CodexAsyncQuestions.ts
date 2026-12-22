@@ -172,6 +172,8 @@ export class AsyncQuestionClient {
 
 /** Keeps the session's async questions answerable between turns. */
 export class AsyncQuestionElicitations {
+    // A late item/completed can repeat after the form and its turn have finished.
+    private readonly answered = new Set<string>();
     private readonly requests = new Map<string, AbortController>();
 
     constructor(
@@ -188,7 +190,7 @@ export class AsyncQuestionElicitations {
 
     /** Opens the questions of a completed async message without waiting for an answer. */
     ask(message: AsyncQuestionMessage): void {
-        if (this.requests.has(message.id)) return;
+        if (this.requests.has(message.id) || this.answered.has(message.id)) return;
         const pending = new AbortController();
         this.requests.set(message.id, pending);
         const questions = formQuestions(message);
@@ -232,6 +234,7 @@ export class AsyncQuestionElicitations {
         }
         try {
             await this.client.sendReply(formatAsyncQuestionReply(replies), response.action === "accept");
+            this.answered.add(message.id);
         } catch (error) {
             logger.log("Async question answer was not delivered", {sessionId: this.sessionId, error});
             await this.client.reportDroppedAnswer();
