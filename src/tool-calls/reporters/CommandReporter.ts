@@ -29,6 +29,10 @@ type CommandStream = {
 export class CommandReporter {
     private readonly streams = new Map<string, CommandStream>();
 
+    hasOpenCommands(): boolean {
+        return this.streams.size !== 0;
+    }
+
     private streamFor(itemId: string): CommandStream {
         let stream = this.streams.get(itemId);
         if (!stream) {

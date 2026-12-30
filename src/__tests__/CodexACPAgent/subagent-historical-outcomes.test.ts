@@ -1,9 +1,10 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {StateUpdate} from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type {ServerNotification} from "../../app-server";
-import type {ThreadItem, Turn, TurnStatus} from "../../app-server/v2";
+import type {Thread, ThreadItem, Turn, TurnStatus} from "../../app-server/v2";
 import {
-    connectSession, createThread, createTurn, cwd, itemStarted, sessionId, turnCompleted, turnStarted, type PromptSession,
+    codexResponse, commandExecutionItem, connectSession, createThread, createTurn, cwd, itemStarted, sessionId,
+    turnCompleted, turnStarted, type PromptSession,
 } from "./v2-prompt-harness";
 import {expectConformingV2SessionUpdates} from "./v2-session-update-guard";
 
@@ -26,6 +27,7 @@ function recordedTurn(status: TurnStatus, id = "recorded"): Turn {
 describe.each([1, 2] as const)("ACP v%s historical child outcomes", version => {
     let h: PromptSession;
     afterEach(async () => {
+        vi.useRealTimers();
         if (h) { await flush(h); h.connection.close(); }
         expectConformingV2SessionUpdates();
     });
@@ -44,13 +46,14 @@ describe.each([1, 2] as const)("ACP v%s historical child outcomes", version => {
         ? entry.update.sessionUpdate === "agent_thought_chunk" && entry.update.messageId === `${sessionId}:subagent-history-gap`
         : entry.update.sessionUpdate === "notice" && entry.update.title === "Some recorded child history is unavailable or incomplete.");
 
-    function history(turns: Turn[], paginated = false) {
+    function history(turns: Turn[], paginated = false, child: Partial<Pick<Thread, "parentThreadId" | "status">> = {}) {
         const reads: Array<{threadId: string; includeTurns?: boolean}> = [];
         h.setCodexResponse("thread/read", async params => {
             const request = params as {threadId: string; includeTurns?: boolean};
             reads.push(request);
             return {thread: {...createThread(), id: request.threadId, status: {type: "notLoaded"},
                 parentThreadId: request.threadId === worker ? "foreign-root" : null,
+                ...(request.threadId === worker ? child : {}),
                 historyMode: request.threadId === worker && paginated ? "paginated" : "legacy",
                 turns: request.threadId === worker ? request.includeTurns ? turns : []
                     : [{...createTurn("completed"), itemsView: "full", items: [spawn]}]}};
@@ -65,6 +68,105 @@ describe.each([1, 2] as const)("ACP v%s historical child outcomes", version => {
                 completedAtMs: turn.status === "inProgress" ? null : 1}))), nextCursor: null, backwardsCursor: null,
         }));
         return {reads, summaries};
+    }
+
+    if (version === 2) {
+        const owned = {parentThreadId: sessionId};
+        function countTerminalChecks(failures: number) {
+            const checks = {root: 0, child: 0};
+            h.setCodexResponse("thread/backgroundTerminals/list", async params => {
+                const {threadId} = params as {threadId: string};
+                if (threadId === sessionId) checks.root++;
+                if (threadId === worker && ++checks.child <= failures) throw new Error("thread not found");
+                return {data: [], nextCursor: null};
+            });
+            vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+            return checks;
+        }
+
+        const openTool: ThreadItem = {type: "dynamicToolCall", id: "earlier", namespace: null, tool: "lookup",
+            arguments: {}, status: "inProgress", contentItems: null, success: null, durationMs: null};
+        it.each([
+            {scenario: "legacy", paginated: false, turns: [
+                {...recordedTurn("completed"), items: [commandExecutionItem("finished", "completed"), answer]},
+            ]},
+            {scenario: "paginated", paginated: true, turns: [recordedTurn("completed")]},
+            {scenario: "earlier tool gap", paginated: true, turns: [
+                {...recordedTurn("interrupted", "old"), items: [openTool]}, recordedTurn("completed"),
+            ]},
+        ])("does not poll a finished unloaded child ($scenario)", async ({scenario, paginated, turns}) => {
+            await connect({openSession: false});
+            history(turns, paginated, owned);
+            const checks = countTerminalChecks(Infinity);
+            await load();
+            await vi.advanceTimersByTimeAsync(95_000);
+            expect(checks.root).toBeGreaterThan(0);
+            expect(checks.child).toBe(0);
+            expect(states()).toEqual([{state: "idle", stopReason: "end_turn"}]);
+            expect(gap()).toBe(scenario === "earlier tool gap");
+        });
+
+        it.each([
+            {scenario: "missing outcome", turns: []},
+            {scenario: "unfinished turn", turns: [recordedTurn("inProgress")]},
+            {scenario: "unfinished command after turn end", turns: [
+                {...recordedTurn("completed"), items: [commandExecutionItem("pending")]},
+            ]},
+        ])("retries an unverified child inventory until it succeeds ($scenario)", async ({turns}) => {
+            await connect({openSession: false});
+            history(turns, true, owned);
+            const checks = countTerminalChecks(2);
+            await load();
+            await vi.advanceTimersByTimeAsync(95_000);
+            expect(checks.child).toBe(3);
+        });
+
+        it("still checks a loaded child when its subscription could not be restored", async () => {
+            await connect({openSession: false});
+            history([recordedTurn("completed")], false, {...owned, status: {type: "idle"}});
+            h.setCodexResponse("thread/resume", async params => {
+                if ((params as {threadId: string}).threadId === worker) throw new Error("temporary resume failure");
+                return codexResponse("thread/resume");
+            });
+            const checks = countTerminalChecks(2);
+            await load();
+            await vi.advanceTimersByTimeAsync(95_000);
+            expect(checks.child).toBe(3);
+        });
+
+        it("checks a previously unverified inventory again even after a complete replay", async () => {
+            await connect({openSession: false});
+            history([], false, owned);
+            const checks = countTerminalChecks(1);
+            await load();
+            expect(checks.child).toBe(1);
+            history([recordedTurn("completed")], false, owned);
+            await load();
+            expect(checks.child).toBe(2);
+            await vi.advanceTimersByTimeAsync(95_000);
+            expect(checks.child).toBe(2);
+        });
+
+        it("retains a live child terminal across an older completed replay", async () => {
+            await connect();
+            const terminal = {itemId: "survivor", processId: "42", command: "sleep 12", cwd};
+            h.setCodexResponse("thread/backgroundTerminals/list", async params => ({
+                data: (params as {threadId: string}).threadId === worker ? [terminal] : [], nextCursor: null,
+            }));
+            h.emit(itemStarted(spawn));
+            h.emit(onWorker(turnStarted("live")));
+            h.emit(onWorker(itemStarted({...commandExecutionItem(terminal.itemId), processId: terminal.processId}, "live")));
+            h.emit(onWorker(turnCompleted("live")));
+            await flush(h);
+            history([recordedTurn("completed")], false, owned);
+            const before = h.scopedUpdates.length;
+            await load();
+            await flush(h);
+            expect(h.scopedUpdates.slice(before)).toContainEqual(expect.objectContaining({
+                sessionId: childId, update: expect.objectContaining({sessionUpdate: "state_update",
+                    background: [{type: "terminal", terminalId: terminal.itemId}]}),
+            }));
+        });
     }
 
     it.each(([false, true]).flatMap(paginated =>

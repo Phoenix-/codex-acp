@@ -636,12 +636,22 @@ export class StandardSubagentEventRouter implements SubagentEventRouter {
         return this.deferredLive.take();
     }
 
+    private needsBackgroundSnapshot(child: Child): boolean {
+        return child.live || this.session.forSession(child.parentSessionId)
+            .hasBackgroundItem({type: "subagent", sessionId: child.sessionId});
+    }
+
+    needsTerminalCheck(thread: Thread): boolean {
+        const child = this.children.get(thread.id);
+        return thread.status?.type !== "notLoaded" || !child || this.needsBackgroundSnapshot(child)
+            || child.streams.commands.hasOpenCommands();
+    }
+
     /** A live child absent from retained history still needs its replay boundary. */
     async announceLiveChildrenForReplay(): Promise<void> {
         if (this.session.protocolVersion !== 2) return;
         for (const child of this.children.values()) {
-            if (child.live || this.session.forSession(child.parentSessionId)
-                .hasBackgroundItem({type: "subagent", sessionId: child.sessionId})) await this.ensureAnnounced(child);
+            if (this.needsBackgroundSnapshot(child)) await this.ensureAnnounced(child);
         }
     }
 
@@ -699,7 +709,7 @@ export class StandardSubagentEventRouter implements SubagentEventRouter {
             const view = this.session.forSession(child.sessionId);
             const parent = this.session.forSession(child.parentSessionId);
             const item = {type: "subagent", sessionId: child.sessionId} as const;
-            if (!child.live && !parent.hasBackgroundItem(item)) {
+            if (!this.needsBackgroundSnapshot(child)) {
                 view.setBackgroundSync(false);
                 continue;
             }
@@ -980,15 +990,16 @@ export class StandardSubagentEventRouter implements SubagentEventRouter {
         await this.publishCancellation(child);
     }
 
-    /** Historical state bypasses the current foreground cache and grants no runtime ownership. */
-    async replayTurnOutcome(threadId: string, turn: Turn): Promise<void> {
+    /** Returns whether the saved turn ended. Its outcome grants no runtime ownership. */
+    async replayTurnOutcome(threadId: string, turn: Turn): Promise<boolean> {
         const child = this.children.get(threadId);
         const state = turnEndState(turn);
-        if (!child || state === undefined || this.retired) return;
+        if (!child || state === undefined || this.retired) return false;
         await this.ensureAnnounced(child);
-        if (this.retired) return;
+        if (this.retired) return false;
         // This is a historical association on the parent, not a live child state_update.
         await this.session.update({sessionUpdate: "subagent_update", sessionId: child.sessionId, state}, child.parentSessionId);
+        return true;
     }
 
     childSessionIds(): string[] { return [...this.children.values()].map(child => child.sessionId); }
