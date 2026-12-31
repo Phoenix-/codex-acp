@@ -1136,6 +1136,10 @@ export class CodexAcpServer {
         };
     }
 
+    private get steeringMessageIds(): boolean {
+        return this.protocolVersion === 2 && this.clientCapabilities?._meta?.["gorynych/steeringMessageId"] === true;
+    }
+
     /**
      * The extension metadata of the initialize response. Only AIR gets the AIR extension, see
      * `docs/air-extensions.md`. v2 has its own terminal, diff and plan updates, so the AIR
@@ -1169,6 +1173,7 @@ export class CodexAcpServer {
                 ...this.sessionIndex.agentCapabilities(),
             ];
         return {
+            ...(this.steeringMessageIds ? {"gorynych/steeringMessageId": true} : {}),
             steering: {
                 supported: true,
             },
@@ -4143,6 +4148,9 @@ export class CodexAcpServer {
             const injected = await this.injectSteerIntoActiveTurn(params, turnId, sessionState, clientUserMessageId, insertion !== undefined);
             if (injected) {
                 logger.log("Steering session injected", {sessionId: params.sessionId, turnId});
+                if (this.steeringMessageIds && !insertion) {
+                    return {outcome: "injected", _meta: {"gorynych/steeringMessageId": clientUserMessageId}};
+                }
                 return {outcome: "injected"};
             }
         }
@@ -4959,9 +4967,6 @@ export class CodexAcpServer {
                 const childState = {...state, cwd: recordedCwd && isAbsoluteProtocolPath(recordedCwd) ? recordedCwd : state.cwd};
                 await this.streamStandardHistory(childSession, items, childState, isOpen, cursors, history.thread,
                     new Set([...ancestry, childThreadId]), replayed, gaps);
-                if (state.asyncTasks) {
-                    await state.asyncTasks.reconcile(childThreadId, childId);
-                }
             } catch (error) {
                 if (state.strictChildHistory || error instanceof SessionClosedDuringLoadError) throw error;
                 gaps.add(childThreadId);
@@ -4983,6 +4988,7 @@ export class CodexAcpServer {
             return true;
         };
         let unresolved: Array<ThreadItem & {type: "subAgentActivity"}> = [];
+        let hasFinalOutcome = false;
         let currentTurn: string | undefined;
         const finishTurn = async (id: string | undefined) => {
             const trailing = id && transcript?.trailing.get(id);
@@ -5005,7 +5011,7 @@ export class CodexAcpServer {
                         if (currentTurn !== entry.turn.id) await finishTurn(currentTurn);
                         await finishTurn(entry.turn.id);
                         currentTurn = undefined;
-                        await router.replayTurnOutcome(threadId, entry.turn);
+                        hasFinalOutcome = await router.replayTurnOutcome(threadId, entry.turn);
                     }
                     continue;
                 }
@@ -5056,6 +5062,11 @@ export class CodexAcpServer {
             unresolved = pending;
         }
         if (!isOpen()) throw new SessionClosedDuringLoadError();
+        // Codex cannot list terminals on a finished, unloaded child. Keep checking any work that may have survived its turn.
+        if (threadId !== state.sessionId && state.asyncTasks
+            && (!hasFinalOutcome || router.needsTerminalCheck(thread) || state.asyncTasks.hasPendingInventory(threadId))) {
+            await state.asyncTasks.reconcile(threadId, sessionId);
+        }
         if (threadId === state.sessionId && gaps.size > 0) {
             if (this.protocolVersion === 2) {
                 await session.update(createSessionNotice("warning", "Some recorded child history is unavailable or incomplete."));

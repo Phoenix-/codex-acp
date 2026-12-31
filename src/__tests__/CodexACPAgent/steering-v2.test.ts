@@ -63,8 +63,10 @@ describe('_session/steering over ACP v2', () => {
         expectConformingV2SessionUpdates();
     });
 
-    it('shows a live user_message, with no extra states, when a steer injected into a v2-prompt-owned turn lands', async () => {
-        const client = await connectSession();
+    it.each([false, true])('shows a live user_message, with no extra states, when a steer injected into a v2-prompt-owned turn lands (IDs %s)', async ids => {
+        const key = "gorynych/steeringMessageId";
+        const client = await connectSession(2, {clientCapabilities: ids ? {_meta: {[key]: true}} : {}});
+        expect(client.initialize._meta[key]).toBe(ids || undefined);
         closeClient = () => client.connection.close();
         const steerClientId = captureSteerClientId(client);
 
@@ -80,8 +82,8 @@ describe('_session/steering over ACP v2', () => {
             sessionId,
             prompt: [{type: "text", text: "also do this"}],
         });
-        expect(steerResult).toEqual({outcome: "injected"});
-        // The response is unchanged (no messageId); the user message appears only once landed.
+        expect(steerResult).toEqual({outcome: "injected", ...(ids ? {_meta: {[key]: steerClientId.captured()}} : {})});
+        // Admission can precede the live echo.
         expect(userMessageChunks(client.transcript.slice(start))).toEqual([]);
 
         client.emit(itemStarted(userMessageItem(steerClientId.captured(), "also do this")));

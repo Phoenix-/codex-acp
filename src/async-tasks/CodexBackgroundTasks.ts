@@ -153,6 +153,13 @@ export class CodexBackgroundTasks {
         this.appServerQueriesEnabled = true;
     }
 
+    hasPendingInventory(threadId: string): boolean {
+        if (this.unverifiedInventories.has(threadId) || this.syncs.has(threadId)) return true;
+        if (this.appServer.runningTurnId?.(threadId) !== undefined) return true;
+        for (const task of this.tasks.values()) if (task.threadId === threadId) return true;
+        return false;
+    }
+
     /** Reannounce current entities for a client that did not keep the previous transcript. */
     async snapshot(threadId: string, sessionId: string): Promise<void> {
         if (!this.reportsStandard(sessionId)) return;

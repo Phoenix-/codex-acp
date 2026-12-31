@@ -11,6 +11,11 @@ list once the parent releases it. An explicit Codex wait removes the child for
 the duration of the wait. The child's `state_update` and the parent's
 `subagent_update` report its progress.
 
+When replaying a child that Codex reports as `notLoaded`, the adapter skips
+terminal discovery if the last recorded turn ended and there is no sign of
+current work. Open commands, a live or listed child, and an unverified terminal
+inventory still require a check. A missing turn outcome also keeps the check.
+
 Codex's process inventory includes foreground commands. When the tools in a
 model step return, Codex sends a token-usage update. The adapter checks which
 commands survived and lists each by its existing display `terminalId`. A turn-end

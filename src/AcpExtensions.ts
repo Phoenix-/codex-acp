@@ -162,7 +162,8 @@ export type SessionSteerRequest = {
 }
 
 export type SessionSteeringResponse =
-    | {outcome: "injected" | "startedNewTurn" | "failed"}
+    | {outcome: "injected", _meta?: {"gorynych/steeringMessageId": string}}
+    | {outcome: "startedNewTurn" | "failed"}
     | {outcome: "promptRequired", reason: "noRunningTurn"}
 
 export type SessionSteeringExtRequest = {
